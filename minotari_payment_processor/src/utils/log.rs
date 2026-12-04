@@ -20,11 +20,14 @@ pub fn mask_string(s: &str) -> String {
         return s.to_string();
     }
 
-    if s.len() <= 12 {
+    let char_count = s.chars().count();
+    if char_count <= 12 {
         return "***".to_string();
     }
 
-    format!("{}...{}", &s[0..6], &s[s.len() - 6..])
+    let prefix: String = s.chars().take(6).collect();
+    let suffix: String = s.chars().skip(char_count - 6).collect();
+    format!("{}...{}", prefix, suffix)
 }
 
 /// Returns a redacted placeholder for amounts.
@@ -35,4 +38,18 @@ pub fn mask_amount(amount: i64) -> String {
     }
 
     "<REDACTED>".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks_multibyte_utf8_and_emoji_strings_without_panicking() {
+        let short_emoji = "🐢🌊🔥🍀"; // 16 UTF-8 bytes, 4 chars (<= 12 chars)
+        assert_eq!(mask_string(short_emoji), "***");
+
+        let long_emoji = "🐢🌊🔥🍀🎯🚀🦀🔒💎⚡🌟🧭🪐"; // 52 UTF-8 bytes, 13 chars (> 12 chars)
+        assert_eq!(mask_string(long_emoji), "🐢🌊🔥🍀🎯🚀...🔒💎⚡🌟🧭🪐");
+    }
 }

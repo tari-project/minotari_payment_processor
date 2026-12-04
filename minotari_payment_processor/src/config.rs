@@ -152,8 +152,30 @@ impl TryFrom<RawSettings> for PaymentProcessorEnv {
             ));
         }
 
+        let max_input_count_per_tx = match raw.max_input_count_per_tx {
+            Some(0) => {
+                return Err(anyhow::anyhow!("max_input_count_per_tx must be greater than 0"));
+            },
+            Some(count) => count.min(400),
+            None => 400,
+        };
+
         let mut accounts = HashMap::new();
         for (_key, raw_acc) in raw.accounts {
+            if raw_acc.name.trim().is_empty() {
+                return Err(anyhow::anyhow!("Account name cannot be empty"));
+            }
+
+            let account_key = raw_acc.name.to_lowercase();
+            if let Some(existing) = accounts.get(&account_key) {
+                let existing: &PaymentReceiverAccount = existing;
+                return Err(anyhow::anyhow!(
+                    "Duplicate account configuration for '{}' (conflicts with '{}')",
+                    raw_acc.name,
+                    existing.name
+                ));
+            }
+
             let view_key = parse_view_key(&raw_acc.view_key)
                 .context(format!("Failed to parse view_key for account '{}'", raw_acc.name))?;
 
@@ -171,7 +193,7 @@ impl TryFrom<RawSettings> for PaymentProcessorEnv {
             )?;
 
             accounts.insert(
-                raw_acc.name.clone().to_lowercase(),
+                account_key,
                 PaymentReceiverAccount {
                     name: raw_acc.name,
                     view_key,
@@ -196,7 +218,7 @@ impl TryFrom<RawSettings> for PaymentProcessorEnv {
             broadcaster_sleep_secs: raw.broadcaster_sleep_secs,
             confirmation_checker_sleep_secs: raw.confirmation_checker_sleep_secs,
             confirmation_checker_required_confirmations: raw.confirmation_checker_required_confirmations,
-            max_input_count_per_tx: raw.max_input_count_per_tx.unwrap_or(400).min(400),
+            max_input_count_per_tx,
             fee_per_gram: raw.fee_per_gram,
             accounts,
         })
@@ -206,6 +228,9 @@ impl TryFrom<RawSettings> for PaymentProcessorEnv {
 fn parse_view_key(view_key_hex: &str) -> anyhow::Result<RistrettoSecretKey> {
     let view_key_bytes = hex::decode(view_key_hex)?;
     let view_key = RistrettoSecretKey::from_canonical_bytes(&view_key_bytes).map_err(|e| anyhow::anyhow!(e))?;
+    if view_key == RistrettoSecretKey::default() {
+        return Err(anyhow::anyhow!("view_key cannot be zero"));
+    }
     Ok(view_key)
 }
 
@@ -213,6 +238,10 @@ fn parse_public_spend_key(public_spend_key_hex: &str) -> anyhow::Result<Compress
     let spend_key_bytes = hex::decode(public_spend_key_hex)?;
     let spend_key =
         CompressedKey::<RistrettoPublicKey>::from_canonical_bytes(&spend_key_bytes).map_err(|e| anyhow::anyhow!(e))?;
+    let decompressed = spend_key.to_public_key().map_err(|e| anyhow::anyhow!(e))?;
+    if decompressed == RistrettoPublicKey::default() {
+        return Err(anyhow::anyhow!("public_spend_key cannot be the identity point"));
+    }
     Ok(spend_key)
 }
 
@@ -315,6 +344,81 @@ mod tests {
             rendered.contains("***REDACTED***"),
             "unexpected Debug output: {}",
             rendered
+        );
+    }
+
+    fn valid_keypair_hex(seed: u64) -> (String, String) {
+        let sk = RistrettoSecretKey::from(seed);
+        let pk = CompressedKey::new_from_pk(RistrettoPublicKey::from_secret_key(&sk));
+        (hex::encode(sk.as_bytes()), hex::encode(pk.as_bytes()))
+    }
+
+    #[test]
+    fn it_rejects_a_zero_max_input_count_per_tx() {
+        let mut vars = base_vars();
+        vars.insert("MAX_INPUT_COUNT_PER_TX".to_string(), "0".to_string());
+
+        let err = load(vars).expect_err("a zero max_input_count_per_tx should be rejected");
+        assert!(
+            format!("{:#}", err).contains("max_input_count_per_tx"),
+            "unexpected error: {:#}",
+            err
+        );
+    }
+
+    #[test]
+    fn it_rejects_duplicate_case_insensitive_accounts_and_invalid_keys() {
+        let (vk1, spk1) = valid_keypair_hex(11);
+        let (vk2, spk2) = valid_keypair_hex(22);
+
+        // Case-insensitive duplicate account names
+        let mut dup_vars = base_vars();
+        dup_vars.insert("ACCOUNTS__A__NAME".to_string(), "Treasury".to_string());
+        dup_vars.insert("ACCOUNTS__A__VIEW_KEY".to_string(), vk1.clone());
+        dup_vars.insert("ACCOUNTS__A__PUBLIC_SPEND_KEY".to_string(), spk1.clone());
+        dup_vars.insert("ACCOUNTS__B__NAME".to_string(), "treasury".to_string());
+        dup_vars.insert("ACCOUNTS__B__VIEW_KEY".to_string(), vk2);
+        dup_vars.insert("ACCOUNTS__B__PUBLIC_SPEND_KEY".to_string(), spk2);
+        assert!(
+            load(dup_vars).is_err(),
+            "duplicate case-insensitive account names must be rejected"
+        );
+
+        // Empty/whitespace account name
+        let mut empty_name_vars = base_vars();
+        empty_name_vars.insert("ACCOUNTS__A__NAME".to_string(), "   ".to_string());
+        empty_name_vars.insert("ACCOUNTS__A__VIEW_KEY".to_string(), vk1.clone());
+        empty_name_vars.insert("ACCOUNTS__A__PUBLIC_SPEND_KEY".to_string(), spk1.clone());
+        assert!(
+            load(empty_name_vars).is_err(),
+            "whitespace-only account name must be rejected"
+        );
+
+        // Zero view_key
+        let mut zero_vk_vars = base_vars();
+        zero_vk_vars.insert("ACCOUNTS__A__NAME".to_string(), "default".to_string());
+        zero_vk_vars.insert("ACCOUNTS__A__VIEW_KEY".to_string(), "00".repeat(32));
+        zero_vk_vars.insert("ACCOUNTS__A__PUBLIC_SPEND_KEY".to_string(), spk1);
+        assert!(load(zero_vk_vars).is_err(), "zero view_key must be rejected");
+
+        // Identity (all-zero) public_spend_key
+        let mut zero_spk_vars = base_vars();
+        zero_spk_vars.insert("ACCOUNTS__A__NAME".to_string(), "default".to_string());
+        zero_spk_vars.insert("ACCOUNTS__A__VIEW_KEY".to_string(), vk1.clone());
+        zero_spk_vars.insert("ACCOUNTS__A__PUBLIC_SPEND_KEY".to_string(), "00".repeat(32));
+        assert!(
+            load(zero_spk_vars).is_err(),
+            "identity public_spend_key must be rejected"
+        );
+
+        // Non-curve compressed public_spend_key
+        let mut bad_spk_vars = base_vars();
+        bad_spk_vars.insert("ACCOUNTS__A__NAME".to_string(), "default".to_string());
+        bad_spk_vars.insert("ACCOUNTS__A__VIEW_KEY".to_string(), vk1);
+        bad_spk_vars.insert("ACCOUNTS__A__PUBLIC_SPEND_KEY".to_string(), "ff".repeat(32));
+        assert!(
+            load(bad_spk_vars).is_err(),
+            "non-curve public_spend_key must be rejected"
         );
     }
 }

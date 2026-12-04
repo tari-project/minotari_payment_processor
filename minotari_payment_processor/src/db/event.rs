@@ -5,6 +5,7 @@ use std::fmt;
 use utoipa::ToSchema;
 
 const DEFAULT_PAGE_SIZE: i64 = 50;
+pub const MAX_PAGE_SIZE: i64 = 1000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub enum EventType {
@@ -85,7 +86,7 @@ impl Event {
 
     fn apply_filters<'a>(qb: &mut QueryBuilder<'a, Sqlite>, filter: &'a EventFilter) {
         if let Some(acc) = &filter.account_name {
-            qb.push(" AND account_name = ").push_bind(acc);
+            qb.push(" AND account_name = ").push_bind(acc).push(" COLLATE NOCASE");
         }
         if let Some(pid) = &filter.payment_id {
             qb.push(" AND payment_id = ").push_bind(pid);
@@ -113,12 +114,12 @@ impl Event {
         let mut select_qb = QueryBuilder::new("SELECT * FROM events WHERE 1=1");
         Self::apply_filters(&mut select_qb, &filter);
 
-        select_qb.push(" ORDER BY created_at DESC");
+        select_qb.push(" ORDER BY created_at DESC, id DESC");
 
-        let limit = filter.limit.unwrap_or(DEFAULT_PAGE_SIZE);
+        let limit = filter.limit.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE);
         select_qb.push(" LIMIT ").push_bind(limit);
 
-        if let Some(offset) = filter.offset {
+        if let Some(offset) = filter.offset.filter(|&o| o > 0) {
             select_qb.push(" OFFSET ").push_bind(offset);
         }
 
