@@ -57,8 +57,27 @@ impl<T> From<std::io::Error> for Error<T> {
     }
 }
 
+/// Percent-encodes a URL path segment per RFC 3986 (encoding spaces as `%20` rather than `+` and
+/// escaping `.` / `..` dot-segments so path parameters cannot alter route structure).
 pub fn urlencode<T: AsRef<str>>(s: T) -> String {
-    ::url::form_urlencoded::byte_serialize(s.as_ref().as_bytes()).collect()
+    let raw = s.as_ref();
+    if raw == "." {
+        return "%2E".to_string();
+    }
+    if raw == ".." {
+        return "%2E%2E".to_string();
+    }
+
+    let mut encoded = String::with_capacity(raw.len());
+    for &b in raw.as_bytes() {
+        if matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(b));
+        } else {
+            use fmt::Write as _;
+            let _ = write!(&mut encoded, "%{b:02X}");
+        }
+    }
+    encoded
 }
 
 pub fn parse_deep_object(prefix: &str, value: &serde_json::Value) -> Vec<(String, String)> {
@@ -97,12 +116,14 @@ enum ContentType {
 
 impl From<&str> for ContentType {
     fn from(content_type: &str) -> Self {
-        if content_type.starts_with("application") && content_type.contains("json") {
-            return Self::Json;
-        } else if content_type.starts_with("text/plain") {
-            return Self::Text;
+        let media_type = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        if media_type == "application/json" || (media_type.starts_with("application/") && media_type.ends_with("+json"))
+        {
+            Self::Json
+        } else if media_type == "text/plain" {
+            Self::Text
         } else {
-            return Self::Unsupported(content_type.to_string());
+            Self::Unsupported(content_type.to_string())
         }
     }
 }
@@ -110,3 +131,38 @@ impl From<&str> for ContentType {
 pub mod accounts_api;
 
 pub mod configuration;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urlencode_uses_rfc3986_path_segment_percent_encoding() {
+        assert_eq!(urlencode("hot wallet"), "hot%20wallet");
+        assert_eq!(urlencode("acct+1/2"), "acct%2B1%2F2");
+        assert_eq!(urlencode(".."), "%2E%2E");
+        assert_eq!(urlencode("."), "%2E");
+        assert_eq!(urlencode("default.account_1-ok~v2"), "default.account_1-ok~v2");
+    }
+
+    #[test]
+    fn content_type_parses_media_type_case_insensitively_and_ignores_param_substrings() {
+        assert!(matches!(ContentType::from("application/json"), ContentType::Json));
+        assert!(matches!(
+            ContentType::from("Application/JSON; charset=UTF-8"),
+            ContentType::Json
+        ));
+        assert!(matches!(
+            ContentType::from("application/problem+json; charset=utf-8"),
+            ContentType::Json
+        ));
+        assert!(matches!(
+            ContentType::from("Text/Plain; charset=utf-8"),
+            ContentType::Text
+        ));
+        assert!(matches!(
+            ContentType::from("application/octet-stream; filename=\"payload.json\""),
+            ContentType::Unsupported(_)
+        ));
+    }
+}

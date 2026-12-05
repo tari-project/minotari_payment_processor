@@ -42,6 +42,41 @@ pub enum ApiLockFundsError {
     UnknownValue(serde_json::Value),
 }
 
+fn build_account_endpoint_url(base_path: &str, name: &str, action: &str) -> String {
+    format!(
+        "{}/accounts/{}/{}",
+        base_path.trim().trim_end_matches('/'),
+        crate::apis::urlencode(name),
+        action.trim_start_matches('/')
+    )
+}
+
+fn apply_configuration_headers(
+    mut req_builder: reqwest::RequestBuilder,
+    configuration: &configuration::Configuration,
+) -> reqwest::RequestBuilder {
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some((ref username, ref password)) = configuration.basic_auth {
+        req_builder = req_builder.basic_auth(username, password.as_ref());
+    }
+    if let Some(ref token) = configuration.oauth_access_token {
+        req_builder = req_builder.bearer_auth(token);
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token);
+    }
+    if let Some(ref api_key) = configuration.api_key {
+        let value = match api_key.prefix {
+            Some(ref prefix) => format!("{prefix} {}", api_key.key),
+            None => api_key.key.clone(),
+        };
+        req_builder = req_builder.header("x-api-key", value);
+    }
+    req_builder
+}
+
 pub async fn api_create_unsigned_transaction(
     configuration: &configuration::Configuration,
     name: &str,
@@ -51,17 +86,12 @@ pub async fn api_create_unsigned_transaction(
     let p_path_name = name;
     let p_body_create_transaction_request = create_transaction_request;
 
-    let uri_str = format!(
-        "{}/accounts/{name}/create_unsigned_transaction",
-        configuration.base_path,
-        name = crate::apis::urlencode(p_path_name)
-    );
-    let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    req_builder = req_builder.json(&p_body_create_transaction_request);
+    let uri_str = build_account_endpoint_url(&configuration.base_path, p_path_name, "create_unsigned_transaction");
+    let req_builder = apply_configuration_headers(
+        configuration.client.request(reqwest::Method::POST, &uri_str),
+        configuration,
+    )
+    .json(&p_body_create_transaction_request);
 
     let req = req_builder.build()?;
     let resp = configuration.client.execute(req).await?;
@@ -107,16 +137,11 @@ pub async fn api_get_balance(
     // add a prefix to parameters to efficiently prevent name collisions
     let p_path_name = name;
 
-    let uri_str = format!(
-        "{}/accounts/{name}/balance",
-        configuration.base_path,
-        name = crate::apis::urlencode(p_path_name)
+    let uri_str = build_account_endpoint_url(&configuration.base_path, p_path_name, "balance");
+    let req_builder = apply_configuration_headers(
+        configuration.client.request(reqwest::Method::GET, &uri_str),
+        configuration,
     );
-    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
 
     let req = req_builder.build()?;
     let resp = configuration.client.execute(req).await?;
@@ -164,17 +189,12 @@ pub async fn api_lock_funds(
     let p_path_name = name;
     let p_body_lock_funds_request = lock_funds_request;
 
-    let uri_str = format!(
-        "{}/accounts/{name}/lock_funds",
-        configuration.base_path,
-        name = crate::apis::urlencode(p_path_name)
-    );
-    let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    req_builder = req_builder.json(&p_body_lock_funds_request);
+    let uri_str = build_account_endpoint_url(&configuration.base_path, p_path_name, "lock_funds");
+    let req_builder = apply_configuration_headers(
+        configuration.client.request(reqwest::Method::POST, &uri_str),
+        configuration,
+    )
+    .json(&p_body_lock_funds_request);
 
     let req = req_builder.build()?;
     let resp = configuration.client.execute(req).await?;
